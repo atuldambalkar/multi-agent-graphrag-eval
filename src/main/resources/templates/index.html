@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Agent Research Assistant + GraphRAG</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sockjs-client/1.6.1/sockjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+    <style>
+        :root{--bg:#0c0d12;--sf:#14161e;--bd:#222436;--tx:#e0e0e6;--mt:#6b6f85;--ac:#7c6ef6;--pl:#e5a64e;--re:#3ec9a0;--wr:#e06c9f}
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{font-family:'Menlo','Consolas',monospace;background:var(--bg);color:var(--tx);min-height:100vh;padding:1.5rem}
+        h1{font-size:1.3rem;color:var(--ac);margin-bottom:.3rem}
+        .sub{color:var(--mt);font-size:.72rem;margin-bottom:1.2rem}
+        .row{display:flex;gap:.5rem;margin-bottom:1rem}
+        input[type=text]{flex:1;padding:.55rem .8rem;background:var(--sf);border:1px solid var(--bd);border-radius:6px;color:var(--tx);font-family:inherit;font-size:.82rem;outline:0}
+        input:focus{border-color:var(--ac)}
+        button{padding:.55rem 1.2rem;background:var(--ac);color:#fff;border:none;border-radius:6px;cursor:pointer;font-family:inherit;font-size:.82rem}
+        button:disabled{opacity:.4;cursor:not-allowed}
+        .pipeline{display:flex;gap:.6rem;margin-bottom:1rem;align-items:center}
+        .ab{flex:1;background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:.8rem;min-height:70px;transition:all .3s}
+        .ab h3{font-size:.68rem;text-transform:uppercase;letter-spacing:.08em;margin-bottom:.3rem}
+        .ab.planner h3{color:var(--pl)} .ab.researcher h3{color:var(--re)} .ab.writer h3{color:var(--wr)}
+        .ab .st{font-size:.65rem;color:var(--mt)}
+        .ab.active{border-color:var(--ac);box-shadow:0 0 14px rgba(124,110,246,.12)}
+        .arrow{color:var(--mt);font-size:1.2rem}
+        .sec{font-size:.72rem;color:var(--mt);margin-bottom:.4rem;display:flex;justify-content:space-between}
+        .events{background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:.7rem;max-height:180px;overflow-y:auto;margin-bottom:1rem;font-size:.7rem;line-height:1.7}
+        .ev{display:flex;gap:.4rem;align-items:baseline}
+        .tag{padding:1px 5px;border-radius:3px;font-size:.6rem;font-weight:700;min-width:65px;text-align:center}
+        .tag.PLANNER{background:#e5a64e18;color:var(--pl)} .tag.RESEARCHER{background:#3ec9a018;color:var(--re)}
+        .tag.WRITER{background:#e06c9f18;color:var(--wr)} .tag.SUPERVISOR{background:#7c6ef618;color:var(--ac)}
+        .report{background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:1.2rem;white-space:pre-wrap;font-size:.75rem;line-height:1.65;max-height:450px;overflow-y:auto}
+        .stats{display:flex;gap:.5rem;margin-bottom:1rem}
+        .stat{background:var(--sf);border:1px solid var(--bd);border-radius:6px;padding:.6rem .8rem;flex:1;text-align:center}
+        .stat .num{font-size:1.1rem;font-weight:700;color:var(--ac)}
+        .stat .lbl{font-size:.6rem;color:var(--mt);margin-top:2px}
+        .samples{display:flex;gap:.4rem;flex-wrap:wrap;margin-bottom:1rem}
+        .sample{padding:4px 10px;background:var(--sf);border:1px solid var(--bd);border-radius:12px;font-size:.68rem;color:var(--mt);cursor:pointer;transition:all .15s}
+        .sample:hover{border-color:var(--ac);color:var(--tx)}
+    </style>
+</head>
+<body>
+    <h1>&#9654; Multi-Agent Research Assistant + GraphRAG</h1>
+    <p class="sub">Planner &#8594; Researcher (Graph Traversal + Community Detection + Vector + Web) &#8594; Writer &nbsp;|&nbsp; Supervisor Pattern</p>
+
+    <div class="samples">
+        <span class="sample" onclick="setQ('Kubernetes architecture')">Kubernetes architecture</span>
+        <span class="sample" onclick="setQ('Machine learning and LLM trends')">ML &amp; LLM trends</span>
+        <span class="sample" onclick="setQ('Microservices design patterns')">Microservices patterns</span>
+        <span class="sample" onclick="setQ('Tell me about all technology themes')">All tech themes (broad)</span>
+        <span class="sample" onclick="setQ('How does Kafka work with Saga pattern?')">Kafka + Saga</span>
+        <span class="sample" onclick="setQ('Observability and monitoring overview')">Observability overview</span>
+    </div>
+
+    <div class="row">
+        <input type="text" id="query" placeholder="Enter research topic..." />
+        <button id="run" onclick="runPipeline()">Run Pipeline</button>
+    </div>
+
+    <div class="stats" id="stats-bar" style="display:none">
+        <div class="stat"><div class="num" id="s-entities">0</div><div class="lbl">Graph Entities</div></div>
+        <div class="stat"><div class="num" id="s-relations">0</div><div class="lbl">Relations</div></div>
+        <div class="stat"><div class="num" id="s-communities">0</div><div class="lbl">Communities</div></div>
+        <div class="stat"><div class="num" id="s-time">0</div><div class="lbl">Time (ms)</div></div>
+        <div class="stat"><div class="num" id="s-strategy">-</div><div class="lbl">Strategies</div></div>
+    </div>
+
+    <div class="pipeline">
+        <div class="ab planner" id="box-PLANNER"><h3>&#10064; Planner</h3><div class="st" id="st-PLANNER">idle</div></div>
+        <div class="arrow">&#8594;</div>
+        <div class="ab researcher" id="box-RESEARCHER"><h3>&#10064; Researcher</h3><div class="st" id="st-RESEARCHER">idle</div></div>
+        <div class="arrow">&#8594;</div>
+        <div class="ab writer" id="box-WRITER"><h3>&#10064; Writer</h3><div class="st" id="st-WRITER">idle</div></div>
+    </div>
+
+    <div class="sec"><span>Event Log</span><span id="ev-count">0 events</span></div>
+    <div class="events" id="events"></div>
+
+    <div class="sec">Final Report</div>
+    <div class="report" id="report">Waiting for pipeline...</div>
+
+<script>
+var evCount = 0;
+var sock = new SockJS('/ws-pipeline');
+var stomp = Stomp.over(sock);
+stomp.debug = null;
+stomp.connect({}, function() {
+    stomp.subscribe('/topic/pipeline', function(msg) {
+        var e = JSON.parse(msg.body); addEvent(e); updateBox(e);
+    });
+});
+
+function setQ(q) { document.getElementById('query').value = q; }
+
+function addEvent(e) {
+    var div = document.getElementById('events');
+    var el = document.createElement('div'); el.className = 'ev';
+    el.innerHTML = '<span class="tag ' + e.agent + '">' + e.agent + '</span>' +
+        '<span style="color:var(--mt);min-width:65px">' + e.eventType + '</span>' +
+        '<span>' + e.message + '</span>';
+    div.appendChild(el); div.scrollTop = div.scrollHeight;
+    evCount++; document.getElementById('ev-count').textContent = evCount + ' events';
+}
+
+function updateBox(e) {
+    var box = document.getElementById('box-' + e.agent);
+    var st = document.getElementById('st-' + e.agent);
+    if (!box) return;
+    if (e.eventType === 'STARTED') { box.classList.add('active'); st.textContent = 'working...'; }
+    else if (e.eventType === 'COMPLETED') { box.classList.remove('active'); st.textContent = 'done'; }
+    else if (e.eventType === 'HANDOFF') { st.textContent = 'handed off'; }
+}
+
+async function runPipeline() {
+    var q = document.getElementById('query').value.trim();
+    if (!q) return;
+    document.getElementById('run').disabled = true;
+    document.getElementById('report').textContent = 'Running pipeline...';
+    document.getElementById('events').innerHTML = '';
+    evCount = 0; document.getElementById('ev-count').textContent = '0 events';
+    ['PLANNER','RESEARCHER','WRITER'].forEach(function(r) {
+        document.getElementById('box-' + r).classList.remove('active');
+        document.getElementById('st-' + r).textContent = 'idle';
+    });
+    try {
+        var res = await fetch('/api/research', {
+            method: 'POST', headers: {'Content-Type':'application/json'},
+            body: JSON.stringify({ query: q })
+        });
+        var data = await res.json();
+        document.getElementById('report').textContent = data.report || data.error || 'No report';
+        if (data.graphStats) {
+            document.getElementById('stats-bar').style.display = 'flex';
+            document.getElementById('s-entities').textContent = data.graphStats.totalEntities || 0;
+            document.getElementById('s-relations').textContent = data.graphStats.totalRelations || 0;
+            document.getElementById('s-communities').textContent = data.graphStats.totalCommunities || 0;
+            document.getElementById('s-time').textContent = data.elapsedMs || 0;
+            document.getElementById('s-strategy').textContent = (data.strategies || []).filter(function(v,i,a){return a.indexOf(v)===i}).join(', ') || '-';
+        }
+    } catch(err) { document.getElementById('report').textContent = 'Error: ' + err.message; }
+    document.getElementById('run').disabled = false;
+}
+</script>
+</body>
+</html>
